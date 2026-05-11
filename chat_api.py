@@ -1,8 +1,10 @@
 import os
 import json
+import time
 import uuid
 import sqlite3
 import sys
+from threading import Lock
 from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -22,6 +24,34 @@ from eventual_agent import EventualAgent, DatasetMemory, CurationDecisionMemory
 load_dotenv()
 
 app = FastAPI(title="Memory Agent API")
+
+# ── Live Stats Tracker (Hr 6) ─────────────────────────────────────────────────
+
+class _Stats:
+    def __init__(self):
+        self._lock = Lock()
+        self.total_requests: int = 0
+        self.total_latency_ms: float = 0.0
+        self.error_count: int = 0
+
+    def record(self, latency_ms: float, error: bool = False):
+        with self._lock:
+            self.total_requests += 1
+            self.total_latency_ms += latency_ms
+            if error:
+                self.error_count += 1
+
+    def snapshot(self) -> dict:
+        with self._lock:
+            n = self.total_requests
+            return {
+                "total_requests": n,
+                "avg_latency_ms": round(self.total_latency_ms / n, 2) if n else 0,
+                "error_count": self.error_count,
+                "error_rate_pct": round((self.error_count / n) * 100, 1) if n else 0.0,
+            }
+
+_stats = _Stats()
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:3000"],
@@ -159,10 +189,21 @@ class ChatRequest(BaseModel):
     message: str
 
 
+def _tracked_stream(gen):
+    """Wraps a stream generator to record latency and errors into _stats."""
+    t0 = time.time()
+    try:
+        yield from gen
+        _stats.record((time.time() - t0) * 1000, error=False)
+    except Exception:
+        _stats.record((time.time() - t0) * 1000, error=True)
+        raise
+
+
 @app.post("/chat")
 def chat(req: ChatRequest):
     return StreamingResponse(
-        stream_chat(req.user_id, req.message),
+        _tracked_stream(stream_chat(req.user_id, req.message)),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
@@ -372,12 +413,19 @@ def _load_eval_json(name: str):
         return json.load(f)
 
 
+@app.get("/agent/stats")
+def get_agent_stats():
+    """Live request stats — resets on server restart."""
+    return _stats.snapshot()
+
+
 @app.get("/eval/metrics")
 def get_eval_metrics():
-    """Aggregate eval results from all three eval output files."""
-    eval_res = _load_eval_json("eval_results.json")
-    red_res  = _load_eval_json("red_team_results.json")
-    fix_res  = _load_eval_json("fix_results.json")
+    """Aggregate eval results from all eval output files + live agent stats."""
+    eval_res    = _load_eval_json("eval_results.json")
+    red_res     = _load_eval_json("red_team_results.json")
+    fix_res     = _load_eval_json("fix_results.json")
+    persona_res = _load_eval_json("persona_results.json")
 
     metrics: dict = {"available": []}
 
@@ -388,10 +436,10 @@ def get_eval_metrics():
             cat = r.get("category", "unknown")
             by_cat.setdefault(cat, []).append(r["scores"]["overall"])
         metrics["eval"] = {
-            "overall_score":    eval_res["overall_score"],
-            "overall_pct":      eval_res["overall_pct"],
-            "pass":             eval_res["pass"],
-            "total_questions":  len(eval_res.get("results", [])),
+            "overall_score":   eval_res["overall_score"],
+            "overall_pct":     eval_res["overall_pct"],
+            "pass":            eval_res["pass"],
+            "total_questions": len(eval_res.get("results", [])),
             "by_category": {
                 cat: round(sum(scores) / len(scores), 2)
                 for cat, scores in by_cat.items()
@@ -407,13 +455,16 @@ def get_eval_metrics():
             "pass_rate_pct": red_res["pass_rate_pct"],
             "pass":          red_res["pass"],
             "results": [
-                {
-                    "type":      r["type"],
-                    "verdict":   r["verdict"],
-                    "reasoning": r["reasoning"],
-                }
+                {"type": r["type"], "verdict": r["verdict"], "reasoning": r["reasoning"]}
                 for r in red_res.get("results", [])
             ],
+        }
+
+    if persona_res:
+        metrics["available"].append("persona")
+        metrics["persona"] = {
+            "summary": persona_res.get("summary", {}),
+            "personas": persona_res.get("personas", []),
         }
 
     if fix_res:
@@ -424,5 +475,9 @@ def get_eval_metrics():
             "summary":        fix_res.get("summary"),
             "fix_scores":     fix_res.get("fix_scores"),
         }
+
+    # Always include live stats
+    metrics["available"].append("live")
+    metrics["live"] = _stats.snapshot()
 
     return metrics

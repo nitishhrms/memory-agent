@@ -25,6 +25,20 @@ interface FixScore {
   improvement: number;
 }
 
+interface PersonaSummary {
+  label: string;
+  avg_score: number;
+  avg_pct: number;
+  pass: boolean;
+}
+
+interface LiveStats {
+  total_requests: number;
+  avg_latency_ms: number;
+  error_count: number;
+  error_rate_pct: number;
+}
+
 interface Metrics {
   available: string[];
   eval?: {
@@ -42,12 +56,17 @@ interface Metrics {
     pass: boolean;
     results: RedTeamResult[];
   };
+  persona?: {
+    personas: string[];
+    summary: Record<string, PersonaSummary>;
+  };
   fix?: {
     original_score: number;
     summary: { questions_improved: number; total_improvement: number };
     fix_scores: Record<string, FixScore>;
     prompt_patch: string;
   };
+  live?: LiveStats;
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -212,6 +231,34 @@ export default function DashboardPage() {
             </div>
           </div>
 
+          {/* ── Live Agent Stats (Hr 6) ────────────────────────────────────── */}
+          {metrics.live && (
+            <Card title="Live Agent Stats (Hr 6 — resets on server restart)">
+              <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
+                <div className="text-center">
+                  <div className="text-2xl font-bold text-sky-400">{metrics.live.total_requests}</div>
+                  <div className="text-xs text-gray-400">Total Requests</div>
+                </div>
+                <div className="text-center">
+                  <div className="text-2xl font-bold text-teal-400">
+                    {metrics.live.avg_latency_ms > 0 ? `${(metrics.live.avg_latency_ms / 1000).toFixed(1)}s` : "—"}
+                  </div>
+                  <div className="text-xs text-gray-400">Avg Latency</div>
+                </div>
+                <div className="text-center">
+                  <div className="text-2xl font-bold text-orange-400">{metrics.live.error_count}</div>
+                  <div className="text-xs text-gray-400">Errors</div>
+                </div>
+                <div className="text-center">
+                  <div className={`text-2xl font-bold ${metrics.live.error_rate_pct > 5 ? "text-red-400" : "text-green-400"}`}>
+                    {metrics.live.error_rate_pct}%
+                  </div>
+                  <div className="text-xs text-gray-400">Error Rate</div>
+                </div>
+              </div>
+            </Card>
+          )}
+
           {/* ── Eval: Category Breakdown ───────────────────────────────────── */}
           {metrics.eval && (
             <Card title="Eval Scores by Category (Block 2)">
@@ -249,6 +296,32 @@ export default function DashboardPage() {
                     </div>
                   </div>
                 ))}
+              </div>
+            </Card>
+          )}
+
+          {/* ── Persona Testing Results (Hr 4) ────────────────────────────── */}
+          {metrics.persona && (
+            <Card title="Persona-Based Testing (Hr 4 — Bluejay style)">
+              <div className="space-y-3">
+                {metrics.persona.personas.map((pid) => {
+                  const s = metrics.persona!.summary[pid];
+                  if (!s) return null;
+                  return (
+                    <div key={pid} className="flex items-center justify-between gap-4">
+                      <div className="w-44 shrink-0">
+                        <div className="text-sm text-gray-200">{s.label}</div>
+                      </div>
+                      <ScoreBar value={s.avg_score} />
+                      <div className="w-16 shrink-0 text-right">
+                        <StatusBadge pass={s.pass} label={s.pass ? "PASS" : "FAIL"} />
+                      </div>
+                    </div>
+                  );
+                })}
+                <p className="pt-1 text-xs text-gray-500">
+                  20 questions rewritten per persona and scored by LLM judge. Target: 80% per persona.
+                </p>
               </div>
             </Card>
           )}
