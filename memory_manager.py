@@ -79,6 +79,7 @@ class EpisodicMemory:
             "WHERE user_id = ? ORDER BY timestamp DESC LIMIT ?",
             (user_id, limit),
         ).fetchall()
+
         return [
             {
                 "timestamp": r[0],
@@ -122,6 +123,25 @@ class EpisodicMemory:
             (json.dumps(key_facts), episode_id),
         )
         self.conn.commit()
+
+    def search(self, user_id: str, query: str, limit: int = 10) -> list[dict]:
+        pattern = f"%{query}%"
+        rows = self.conn.execute(
+            """SELECT id, timestamp, query, key_facts FROM episodes
+               WHERE user_id = ? AND (query LIKE ? OR key_facts LIKE ?)
+               ORDER BY timestamp DESC LIMIT ?""",
+            (user_id, pattern, pattern, limit),
+        ).fetchall()
+        return [
+            {
+                "source": "episodic",
+                "id": r[0],
+                "timestamp": r[1],
+                "query": r[2],
+                "key_facts": json.loads(r[3]),
+            }
+            for r in rows
+        ]
 
 
 # ── LAYER 3: Semantic Memory (ChromaDB) ──────────────────────────────────────
@@ -176,11 +196,11 @@ class SemanticMemory:
 # ── MemoryManager: ties all 3 layers together ─────────────────────────────────
 
 class MemoryManager:
-    def __init__(self, user_id: str, db_path: str = "memory.db"):
+    def __init__(self, user_id: str, db_path: str = "memory.db", collection_name: str = "memories"):
         self.user_id = user_id
         self.in_context = InContextMemory(max_messages=10)
         self.episodic = EpisodicMemory(db_path=db_path)
-        self.semantic = SemanticMemory()
+        self.semantic = SemanticMemory(collection_name=collection_name)
 
     def add(self, query: str, response: str, key_facts: list[str]):
 
@@ -224,7 +244,23 @@ class MemoryManager:
 
         return f"Past interactions for user '{self.user_id}':\n" + "\n".join(lines)
 
+    def search(self, query: str) -> dict:
+        keyword = self.episodic.search(self.user_id, query)
+        semantic = self.semantic.retrieve(query, n_results=5)
+        return {
+            "keyword": keyword,
+            "semantic": [
+                {
+                    "source": "semantic",
+                    "similarity": round(r["similarity"], 3),
+                    "fact": r["text"],
+                }
+                for r in semantic
+            ],
+        }
+
     def forget(self):
+        
         self.in_context.clear()
 
         self.episodic.forget(self.user_id)

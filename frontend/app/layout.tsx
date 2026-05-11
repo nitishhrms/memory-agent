@@ -13,8 +13,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Memory Agent — Debug UI",
-  description: "Live memory inspector for 3-layer memory agent",
+  title: "Memory Agent",
+  description: "Personal AI assistant with persistent 3-layer memory",
 };
 
 export default function RootLayout({
